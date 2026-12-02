@@ -2,7 +2,7 @@ name: Auto Monitor Schedule
 
 on:
   schedule:
-    - cron: "0 1,7,13 * * *"
+    - cron: "17 1,7,13 * * *"
   workflow_dispatch:
 
 permissions:
@@ -14,6 +14,12 @@ jobs:
     env:
       NJU_USERNAME: ${{ secrets.NJU_USERNAME }}
       NJU_PASSWORD: ${{ secrets.NJU_PASSWORD }}
+      EMAIL_SMTP_HOST: ${{ secrets.EMAIL_SMTP_HOST }}
+      EMAIL_SMTP_PORT: ${{ secrets.EMAIL_SMTP_PORT }}
+      EMAIL_SMTP_USER: ${{ secrets.EMAIL_SMTP_USER }}
+      EMAIL_SMTP_PASSWORD: ${{ secrets.EMAIL_SMTP_PASSWORD }}
+      EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+      EMAIL_TO: ${{ secrets.EMAIL_TO }}
       PYTHONUTF8: '1'
       PYTHONIOENCODING: 'utf-8'
     steps:
