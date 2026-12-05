@@ -402,69 +402,259 @@ class NJUElectricMonitor:
                 self.logger.warning("非交互环境且未提供密码，无法继续")
                 return
     
+    def _find_visible_element(self, locators, require_enabled=False):
+        """按优先级列表查找第一个可见（且可选可用）的页面元素，避免重复 ID 命中隐藏模板。"""
+        for by, value in locators:
+            try:
+                elements = self.driver.find_elements(by, value)
+            except Exception:
+                continue
+            for el in elements:
+                try:
+                    if not el.is_displayed():
+                        continue
+                    if require_enabled and not el.is_enabled():
+                        continue
+                    return el
+                except Exception:
+                    continue
+        return None
+
+    def _log_login_dom_diagnostics(self):
+        """记录登录页关键 DOM 状态（不含任何凭据信息），便于排查页面改版或元素不可交互问题。"""
+        try:
+            diag = self.driver.execute_script("""
+                const vis = (el) => {
+                    if (!el) return false;
+                    const cs = getComputedStyle(el);
+                    return cs.display !== 'none' && cs.visibility !== 'hidden' && el.offsetParent !== null;
+                };
+                const summarize = (selector) => Array.from(document.querySelectorAll(selector)).map((el, idx) => {
+                    const p = el.closest('#loginViewDiv, #pwdLoginDiv, #phoneLoginDiv, #fidoLoginDiv, #qrLoginDiv');
+                    const r = el.getBoundingClientRect();
+                    return {
+                        idx,
+                        id: el.id,
+                        name: el.name,
+                        type: el.type,
+                        placeholder: el.placeholder,
+                        readOnly: !!el.readOnly,
+                        disabled: !!el.disabled,
+                        displayed: vis(el),
+                        rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)],
+                        container: p ? p.id : null
+                    };
+                });
+                const loginView = document.getElementById('loginViewDiv');
+                const activeCllt = document.querySelector('#loginViewDiv #cllt');
+                return {
+                    url: location.href,
+                    readyState: document.readyState,
+                    window_cllt: typeof cllt !== 'undefined' ? cllt : null,
+                    is_userNameLogin: typeof is_userNameLogin !== 'undefined' ? is_userNameLogin : null,
+                    is_dynamicLogin: typeof is_dynamicLogin !== 'undefined' ? is_dynamicLogin : null,
+                    loginViewHtmlLen: loginView ? loginView.innerHTML.length : -1,
+                    activeCllt: activeCllt ? activeCllt.value : null,
+                    pwdTabVisible: vis(document.getElementById('userNameLogin_a')),
+                    phoneTabVisible: vis(document.getElementById('dynamicLogin_a')),
+                    usernames: summarize('[id="username"]'),
+                    passwords: summarize('[id="password"]')
+                };
+            """)
+            self.logger.warning(f"登录页 DOM 诊断信息: {json.dumps(diag, ensure_ascii=False)}")
+        except Exception as diag_err:
+            self.logger.warning(f"收集登录页 DOM 诊断信息失败: {diag_err}")
+
+    def _ensure_password_login_tab(self):
+        """确保当前激活的是账号密码登录页签（userNameLogin），防止默认切到动态码登录页导致 #password 不可见。"""
+        pwd_locators = [
+            (By.CSS_SELECTOR, "#loginViewDiv .m-account #password"),
+            (By.CSS_SELECTOR, "#loginViewDiv #password"),
+            (By.ID, "password"),
+        ]
+        if self._find_visible_element(pwd_locators) is not None:
+            return True
+
+        self.logger.info("当前未检测到可见密码框，尝试切换到账号密码登录页签...")
+        tab_btn = self._find_visible_element(
+            [
+                (By.ID, "userNameLogin_a"),
+                (By.CSS_SELECTOR, "#pwdLoginSpan a"),
+            ],
+            require_enabled=True,
+        )
+        if tab_btn is not None:
+            try:
+                tab_btn.click()
+                self.logger.info("已点击账号登录页签 (#userNameLogin_a)")
+            except Exception as click_err:
+                self.logger.warning(f"点击账号登录页签失败，尝试 JS 切换: {click_err}")
+                try:
+                    self.driver.execute_script(
+                        "if (typeof showTabHeadAndDiv === 'function') { showTabHeadAndDiv('userNameLogin', 1); }"
+                    )
+                except Exception:
+                    pass
+        else:
+            try:
+                self.driver.execute_script(
+                    "if (typeof showTabHeadAndDiv === 'function') { showTabHeadAndDiv('userNameLogin', 1); }"
+                )
+            except Exception:
+                pass
+
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if self._find_visible_element(pwd_locators) is not None:
+                return True
+            time.sleep(0.25)
+
+        return False
+
+    def _fill_input_safely(self, element, value, field_label):
+        """安全填写输入框：等待并移除 anti-autofill readonly 属性，支持常规输入与 JS 回退。"""
+        try:
+            self.driver.execute_script(
+                "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});",
+                element,
+            )
+        except Exception:
+            pass
+
+        # 南大统一认证 reloadInput() 会在 1500ms 内给 .no-auto-input 加上 readonly
+        if element.get_attribute("readonly"):
+            self.logger.info(f"{field_label}输入框存在 readonly 属性，等待页面脚本解除...")
+            deadline = time.time() + 2.5
+            while time.time() < deadline and element.get_attribute("readonly"):
+                time.sleep(0.25)
+            if element.get_attribute("readonly"):
+                self.logger.info(f"超时后仍为 readonly，主动移除 {field_label}输入框 readonly 属性")
+                self.driver.execute_script("arguments[0].removeAttribute('readonly');", element)
+
+        try:
+            try:
+                element.click()
+            except Exception:
+                pass
+            try:
+                element.clear()
+            except Exception:
+                self.driver.execute_script("arguments[0].value = '';", element)
+            element.send_keys(value)
+            return True
+        except Exception as input_err:
+            self.logger.warning(f"常规方式填写{field_label}失败 ({input_err})，尝试 JS 赋值回退")
+            try:
+                if not element.is_displayed():
+                    return False
+                self.driver.execute_script(
+                    """
+                    const el = arguments[0];
+                    const val = arguments[1];
+                    el.removeAttribute('readonly');
+                    el.focus();
+                    el.value = val;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                    """,
+                    element,
+                    value,
+                )
+                return True
+            except Exception as js_err:
+                self.logger.error(f"JS 赋值填写{field_label}仍失败: {js_err}")
+                return False
+
     def wait_for_login_form(self):
-        """等待登录表单加载"""
+        """等待登录表单加载并可见"""
         try:
             self.logger.info("等待登录表单加载...")
-            # 等待用户名输入框出现
-            username_input = self.wait.until(
-                EC.presence_of_element_located((By.ID, "username"))
-            )
+            login_locators = [
+                (By.CSS_SELECTOR, "#loginViewDiv .m-account #username"),
+                (By.CSS_SELECTOR, "#loginViewDiv #username"),
+                (By.ID, "userNameLogin_a"),
+                (By.ID, "username"),
+            ]
+            self.wait.until(lambda d: self._find_visible_element(login_locators) is not None)
             self.logger.info("登录表单已加载")
             return True
         except TimeoutException:
             self.logger.warning("登录表单加载超时")
+            self._log_login_dom_diagnostics()
             return False
-    
+
     def fill_login_form(self):
         """填写登录表单"""
         try:
             self.logger.info("开始填写登录表单...")
-            
-            # 填写用户名 - 使用精确的ID选择器
-            try:
-                username_input = self.driver.find_element(By.ID, "username")
-                username_input.clear()
-                username_input.send_keys(self.username)
-                self.logger.info("用户名填写完成")
-            except NoSuchElementException:
-                self.logger.error("未找到用户名输入框")
+
+            if not self._ensure_password_login_tab():
+                self.logger.error("未能切换到可见的账号密码登录表单")
+                self._log_login_dom_diagnostics()
                 return False
-            
-            # 填写密码 - 使用精确的ID选择器
-            try:
-                password_input = self.driver.find_element(By.ID, "password")
-                password_input.clear()
-                password_input.send_keys(self.password)
-                self.logger.info("密码填写完成")
-            except NoSuchElementException:
-                self.logger.error("未找到密码输入框")
+
+            username_input = self._find_visible_element(
+                [
+                    (By.CSS_SELECTOR, "#loginViewDiv .m-account #username"),
+                    (By.CSS_SELECTOR, "#loginViewDiv #username"),
+                    (By.ID, "username"),
+                ],
+                require_enabled=True,
+            )
+            if username_input is None:
+                self.logger.error("未找到可见可用的用户名输入框")
+                self._log_login_dom_diagnostics()
                 return False
-            
+
+            if not self._fill_input_safely(username_input, self.username, "用户名"):
+                self.logger.error("用户名填写失败")
+                self._log_login_dom_diagnostics()
+                return False
+            self.logger.info("用户名填写完成")
+
+            # 填写用户名后触发的 onfocusout 可能刷新页面区域，重新获取可见的密码输入框
+            password_input = self._find_visible_element(
+                [
+                    (By.CSS_SELECTOR, "#loginViewDiv .m-account #password"),
+                    (By.CSS_SELECTOR, "#loginViewDiv #password"),
+                    (By.ID, "password"),
+                ],
+                require_enabled=True,
+            )
+            if password_input is None:
+                self.logger.error("未找到可见可用的密码输入框")
+                self._log_login_dom_diagnostics()
+                return False
+
+            if not self._fill_input_safely(password_input, self.password, "密码"):
+                self.logger.error("密码填写失败")
+                self._log_login_dom_diagnostics()
+                return False
+            self.logger.info("密码填写完成")
+
             return True
-            
+
         except Exception as e:
             self.logger.error(f"填写登录表单时出错: {e}")
+            self._log_login_dom_diagnostics()
             return False
-    
+
     def capture_captcha_image(self):
-        """捕获验证码图片（直接截取页面元素）"""
+        """捕获验证码图片（直接截取可见页面元素）"""
         try:
             self.logger.info("查找验证码图片...")
-            try:
-                captcha_elem = self.driver.find_element(By.ID, "captchaImg")
-                if captcha_elem.is_displayed():
-                    self.logger.info("找到验证码图片，开始截图...")
-                    img_bytes = captcha_elem.screenshot_as_png
-                    img = Image.open(io.BytesIO(img_bytes))
-                    self.logger.info("验证码图片截取成功")
-                    return captcha_elem, img
-                else:
-                    self.logger.warning("验证码图片不可见")
-                    return None, None
-            except NoSuchElementException:
-                self.logger.warning("未找到验证码图片")
-                return None, None
+            captcha_elem = self._find_visible_element([
+                (By.CSS_SELECTOR, "#loginViewDiv #captchaImg"),
+                (By.ID, "captchaImg"),
+            ])
+            if captcha_elem is not None:
+                self.logger.info("找到验证码图片，开始截图...")
+                img_bytes = captcha_elem.screenshot_as_png
+                img = Image.open(io.BytesIO(img_bytes))
+                self.logger.info("验证码图片截取成功")
+                return captcha_elem, img
+            self.logger.warning("未找到可见的验证码图片")
+            return None, None
         except Exception as e:
             self.logger.error(f"捕获验证码图片时出错: {e}")
             return None, None
@@ -740,13 +930,12 @@ class NJUElectricMonitor:
         返回: 'captcha' (传统验证码), 'slider' (滑块验证), 'none' (无需验证)
         """
         # 1. 检查是否有传统验证码图片
-        try:
-            captcha_elem = self.driver.find_element(By.ID, "captchaImg")
-            if captcha_elem.is_displayed():
-                self.logger.info("检测到传统验证码（captchaImg）")
-                return 'captcha'
-        except NoSuchElementException:
-            pass
+        if self._find_visible_element([
+            (By.CSS_SELECTOR, "#loginViewDiv #captchaImg"),
+            (By.ID, "captchaImg"),
+        ]) is not None:
+            self.logger.info("检测到传统验证码（captchaImg）")
+            return 'captcha'
 
         # 2. 检查是否有滑块验证
         try:
@@ -1252,14 +1441,16 @@ class NJUElectricMonitor:
             self.logger.info("查找并点击登录按钮...")
             login_button = None
 
-            # 1) 优先按 id 查找（兼容 <a id="login_submit">）
-            try:
-                btn = self.driver.find_element(By.ID, "login_submit")
-                if btn.is_displayed() and btn.is_enabled():
-                    login_button = btn
-                    self.logger.info("通过 ID=login_submit 找到登录按钮")
-            except NoSuchElementException:
-                pass
+            # 1) 优先按可见表单区域查找（兼容 <a id="login_submit"> 多重 ID）
+            login_button = self._find_visible_element(
+                [
+                    (By.CSS_SELECTOR, "#loginViewDiv #login_submit"),
+                    (By.ID, "login_submit"),
+                ],
+                require_enabled=True,
+            )
+            if login_button is not None:
+                self.logger.info("通过可见 ID=login_submit 找到登录按钮")
 
             # 2) 若未找到，再按你提供的 XPath 规则查找第一个匹配的 <a>
             if login_button is None:
