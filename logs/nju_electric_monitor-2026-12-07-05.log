@@ -1,0 +1,14 @@
+2026-12-06 21:19:13,682 - INFO - Matplotlib 字体设置：使用回退字体列表，首选可用字体: Noto Sans CJK SC
+2026-12-06 21:19:15,144 - INFO - 使用指定 ChromeDriver: /usr/bin/chromedriver
+2026-12-06 21:19:15,208 - INFO - ddddocr 识别器初始化成功
+2026-12-06 21:19:15,354 - INFO - captcha-recognizer 滑块识别模型初始化成功
+2026-12-06 21:19:15,354 - INFO - 开始南京大学电费监控流程（自动无头模式）
+2026-12-06 21:19:15,354 - INFO - 已初始化并清空验证码图片目录: /home/runner/work/nju_electric_monitor-new/nju_electric_monitor-new/src/../data/captcha_workflow
+2026-12-06 21:19:15,354 - INFO - 正在打开页面: https://epay.nju.edu.cn/epay/h5/nju/electric/index
+2026-12-06 21:19:26,071 - INFO - 等待登录表单加载...
+2026-12-06 21:19:26,094 - INFO - 登录表单已加载
+2026-12-06 21:19:26,094 - INFO - 开始填写登录表单...
+2026-12-06 21:19:26,115 - INFO - 当前未检测到可见密码框，尝试切换到账号密码登录页签...
+2026-12-06 21:19:31,224 - ERROR - 未能切换到可见的账号密码登录表单
+2026-12-06 21:19:31,230 - WARNING - 登录页 DOM 诊断信息: {"activeCllt": "dynamicLogin", "is_dynamicLogin": "true", "is_userNameLogin": "false", "loginViewHtmlLen": 4320, "passwords": [{"container": "pwdLoginDiv", "disabled": false, "displayed": false, "id": "password", "idx": 0, "name": "passwordText", "placeholder": "Please enter Password", "readOnly": false, "rect": [0, 0, 0, 0], "type": "password"}], "phoneTabVisible": true, "pwdTabVisible": false, "readyState": "complete", "url": "https://authserver.nju.edu.cn/authserver/login?service=https%3A%2F%2Fepay.nju.edu.cn%3A443%2Fepay%2Fh5%2Fnju%2Felectric%2Findex", "usernames": [{"container": "loginViewDiv", "disabled": false, "displayed": true, "id": "username", "idx": 0, "name": "username", "placeholder": "Enter phone / student ID", "readOnly": false, "rect": [658, 382, 304, 40], "type": "text"}, {"container": "phoneLoginDiv", "disabled": false, "displayed": false, "id": "username", "idx": 1, "name": "username", "placeholder": "Enter phone / student ID", "readOnly": false, "rect": [0, 0, 0, 0], "type": "text"}, {"container": "pwdLoginDiv", "disabled": false, "displayed": false, "id": "username", "idx": 2, "name": "username", "placeholder": "Please enter student ID/work ID", "readOnly": false, "rect": [0, 0, 0, 0], "type": "text"}], "window_cllt": ""}
+2026-12-06 21:19:31,230 - ERROR - 填写登录表单失败
