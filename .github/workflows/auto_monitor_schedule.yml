@@ -41,8 +41,30 @@ jobs:
       - name: Run monitor
         run: python src/run_workflow_wrapper.py
 
-      - name: Commit and push data
-        if: always()
+      - name: Commit and push data (Windows)
+        if: always() && runner.os == 'Windows'
+        shell: powershell
+        env:
+          GIT_UPDATE_TOKEN: ${{ secrets.GIT_UPDATE_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          $branch = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "main" }
+          git add -A data/ logs/
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "Auto update: data (run $env:GITHUB_RUN_ID)" -q
+            git remote set-url origin "https://x-access-token:$($env:GIT_UPDATE_TOKEN)@github.com/$($env:GITHUB_REPOSITORY).git"
+            git push origin "HEAD:$branch"
+            if ($LASTEXITCODE -ne 0) { Write-Output "Push failed" }
+          } else {
+            Write-Output "no changes"
+          }
+          exit 0
+
+      - name: Commit and push data (Linux/macOS)
+        if: always() && runner.os != 'Windows'
         shell: bash
         env:
           GIT_UPDATE_TOKEN: ${{ secrets.GIT_UPDATE_TOKEN }}
