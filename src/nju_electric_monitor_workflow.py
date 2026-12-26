@@ -1560,9 +1560,9 @@ class NJUElectricMonitor:
         """等待登录成功"""
         try:
             self.logger.info("等待登录成功...")
-            # 最多等待 15 秒，直到跳转到电费页面
+            # 最多等待 30 秒，直到跳转到电费页面
             try:
-                WebDriverWait(self.driver, 15).until(
+                WebDriverWait(self.driver, 30).until(
                     lambda d: "epay.nju.edu.cn" in d.current_url.lower()
                     and "electric" in d.current_url.lower()
                 )
@@ -1583,146 +1583,229 @@ class NJUElectricMonitor:
                 self.logger.info(f"页面已跳转到: {current_url}")
                 return True
 
-            # 成功跳转到电费页面
+            # 成功跳转到电费页面，尽量等待页面加载完成
             self.logger.info(f"检测到已跳转到电费页面: {self.driver.current_url}")
+            try:
+                WebDriverWait(self.driver, 10).until(
+                    lambda d: d.execute_script("return document.readyState") == "complete"
+                )
+            except Exception:
+                pass
             return True
                 
         except Exception as e:
             self.logger.error(f"等待登录成功时出错: {e}")
             return False
     
-    def click_recharge_button(self):
-        """点击'去充值'按钮"""
+    def click_recharge_button(self, timeout=20):
+        """点击'去充值'按钮（显式等待渲染完成，兼容电量已直接显示的情况）"""
         try:
-            self.logger.info("查找'去充值'按钮...")
-            recharge_button = None
+            self.logger.info(f"等待并查找'去充值'按钮（最多 {timeout} 秒）...")
 
-            # 1) 优先按文本内容查找包含“去充值”的可点击元素
-            try:
-                candidates = self.driver.find_elements(By.XPATH, "//*[contains(text(),'去充值')]")
-                visible = [el for el in candidates if el.is_displayed() and el.is_enabled()]
-                if visible:
-                    recharge_button = visible[0]
-                    self.logger.info("通过文本包含 '去充值' 找到充值按钮")
-            except Exception as e:
-                self.logger.warning(f"通过文本查找'去充值'按钮出错: {e}")
-
-            # 2) 若未找到，则回退到原先的 CSS 选择器 div.footer
-            if recharge_button is None:
+            def _find_target(driver):
+                # 1) 优先按文本内容查找包含“去充值”的可点击元素
                 try:
-                    btn = self.driver.find_element(By.CSS_SELECTOR, "div.footer")
-                    if btn.is_displayed() and btn.is_enabled():
-                        recharge_button = btn
-                        self.logger.info("通过 CSS 选择器 div.footer 找到充值按钮")
-                except NoSuchElementException:
-                    self.logger.warning("通过 CSS 选择器未找到'去充值'按钮 div.footer")
+                    candidates = driver.find_elements(By.XPATH, "//*[contains(text(),'去充值')]")
+                    visible = [el for el in candidates if el.is_displayed() and el.is_enabled()]
+                    if visible:
+                        return ("text", visible[0])
+                except Exception:
+                    pass
 
-            if recharge_button is None:
-                self.logger.error("未找到可点击的'去充值'按钮")
+                # 2) 回退到原先的 CSS 选择器 div.footer
+                try:
+                    btn = driver.find_element(By.CSS_SELECTOR, "div.footer")
+                    if btn.is_displayed() and btn.is_enabled():
+                        return ("css", btn)
+                except Exception:
+                    pass
+
+                # 3) 若页面已直接渲染出剩余电量信息，则无需点击去充值
+                try:
+                    balance_els = driver.find_elements(By.CSS_SELECTOR, "span.fl")
+                    for el in balance_els:
+                        txt = (el.text or "").strip()
+                        if txt and ("度" in txt or "剩余电量" in txt):
+                            return ("already_visible", el)
+                except Exception:
+                    pass
+
                 return False
 
             try:
-                recharge_button.click()
+                found_kind, target = WebDriverWait(self.driver, timeout, poll_frequency=0.5).until(_find_target)
+            except TimeoutException:
+                self.logger.warning(f"在 {timeout} 秒内未找到可点击的'去充值'按钮（div.footer 或文本）")
+                return False
+
+            if found_kind == "already_visible":
+                self.logger.info("检测到剩余电量信息已直接显示在页面上，无需点击'去充值'按钮")
+                return True
+
+            if found_kind == "text":
+                self.logger.info("通过文本包含 '去充值' 找到充值按钮")
+            else:
+                self.logger.info("通过 CSS 选择器 div.footer 找到充值按钮")
+
+            try:
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});",
+                    target,
+                )
+            except Exception:
+                pass
+
+            try:
+                target.click()
                 self.logger.info("已点击充值按钮")
-                time.sleep(3)
+                time.sleep(1)
                 return True
             except Exception as e:
-                self.logger.error(f"点击充值按钮时发生异常: {e}")
-                return False
-            
+                self.logger.warning(f"常规点击充值按钮失败 ({e})，尝试 JS 点击回退")
+                try:
+                    self.driver.execute_script("arguments[0].click();", target)
+                    self.logger.info("已通过 JS 点击充值按钮")
+                    time.sleep(1)
+                    return True
+                except Exception as js_err:
+                    self.logger.error(f"JS 点击充值按钮仍失败: {js_err}")
+                    return False
+
         except Exception as e:
             self.logger.error(f"点击充值按钮时出错: {e}")
             return False
-    
-    def extract_remaining_electricity(self):
-        """提取剩余电量信息"""
-        try:
-            self.logger.info("开始提取剩余电量信息...")
-            
-            # 方法1：使用精确的CSS选择器查找电量信息
-            try:
-                electricity_element = self.driver.find_element(By.CSS_SELECTOR, "span.fl")
-                if (electricity_element):
-                    text = electricity_element.text
-                    self.logger.info("找到电量信息元素（已省略具体文本以保护隐私）")
-                    
-                    # 使用正则表达式提取数字
-                    pattern = r'剩余电量[：:]\s*(\d+(?:\.\d+)?)\s*度'
-                    match = re.search(pattern, text)
-                    if match:
-                        remaining_electricity = float(match.group(1))
-                        self.logger.info(f"成功提取剩余电量: {remaining_electricity} 度")
-                        return remaining_electricity
-                    else:
-                        self.logger.warning("未在元素中找到标准格式的电量信息")
-                else:
-                    self.logger.warning("未找到电量信息元素")
-                    
-            except NoSuchElementException:
-                self.logger.warning("未找到电量信息元素，尝试其他方法...")
-            
-            # 方法2：查找包含电量的i标签
-            try:
-                electricity_i = self.driver.find_element(By.CSS_SELECTOR, "span.fl i")
-                if electricity_i:
-                    text = electricity_i.text
-                    self.logger.info("找到 i 标签中的电量信息（已省略具体文本）")
-                    
-                    # 提取数字
-                    pattern = r'(\d+(?:\.\d+)?)\s*度'
-                    match = re.search(pattern, text)
-                    if match:
-                        remaining_electricity = float(match.group(1))
-                        self.logger.info(f"从i标签中提取剩余电量: {remaining_electricity} 度")
-                        return remaining_electricity
-                    else:
-                        self.logger.warning("i标签中未找到标准格式的电量信息")
-                        
-                self.logger.warning("未找到i标签中的电量信息")
 
-            except NoSuchElementException:
+    def _extract_remaining_electricity_once(self, verbose=False):
+        """单次尝试从当前页面提取剩余电量信息"""
+        # 方法1：使用精确的CSS选择器查找电量信息
+        try:
+            electricity_element = self.driver.find_element(By.CSS_SELECTOR, "span.fl")
+            if electricity_element:
+                text = electricity_element.text
+                if verbose:
+                    self.logger.info("找到电量信息元素（已省略具体文本以保护隐私）")
+                pattern = r'剩余电量[：:]\s*(\d+(?:\.\d+)?)\s*度'
+                match = re.search(pattern, text)
+                if match:
+                    remaining_electricity = float(match.group(1))
+                    self.logger.info(f"成功提取剩余电量: {remaining_electricity} 度")
+                    return remaining_electricity
+                elif verbose:
+                    self.logger.warning("未在元素中找到标准格式的电量信息")
+            elif verbose:
+                self.logger.warning("未找到电量信息元素")
+        except NoSuchElementException:
+            if verbose:
+                self.logger.warning("未找到电量信息元素，尝试其他方法...")
+        except Exception:
+            if verbose:
+                self.logger.warning("通过 span.fl 查找电量元素时出错，尝试其他方法...")
+
+        # 方法2：查找包含电量的i标签
+        try:
+            electricity_i = self.driver.find_element(By.CSS_SELECTOR, "span.fl i")
+            if electricity_i:
+                text = electricity_i.text
+                if verbose:
+                    self.logger.info("找到 i 标签中的电量信息（已省略具体文本）")
+                pattern = r'(\d+(?:\.\d+)?)\s*度'
+                match = re.search(pattern, text)
+                if match:
+                    remaining_electricity = float(match.group(1))
+                    self.logger.info(f"从i标签中提取剩余电量: {remaining_electricity} 度")
+                    return remaining_electricity
+                elif verbose:
+                    self.logger.warning("i标签中未找到标准格式的电量信息")
+            elif verbose:
+                self.logger.warning("未找到i标签中的电量信息")
+        except NoSuchElementException:
+            if verbose:
                 self.logger.warning("未找到i标签中的电量信息，尝试其他方法...")
-            
-            # 方法3：在页面源码中查找
+        except Exception:
+            if verbose:
+                self.logger.warning("通过 span.fl i 查找电量元素时出错，尝试其他方法...")
+
+        # 方法3：在页面源码中查找
+        try:
             page_source = self.driver.page_source
-            self.logger.info("在页面源码中查找电量信息...")
-            
-            # 查找包含电量的HTML结构
+            if verbose:
+                self.logger.info("在页面源码中查找电量信息...")
             patterns = [
                 r'剩余电量[：:]\s*<i>(\d+(?:\.\d+)?)度</i>',  # 匹配HTML结构
                 r'剩余电量[：:]\s*(\d+(?:\.\d+)?)\s*度',      # 匹配纯文本
                 r'电量[：:]\s*(\d+(?:\.\d+)?)\s*度',          # 简化匹配
                 r'<i>(\d+(?:\.\d+)?)度</i>'                  # 直接匹配i标签
             ]
-            
             for pattern in patterns:
                 match = re.search(pattern, page_source)
                 if match:
                     remaining_electricity = float(match.group(1))
                     self.logger.info(f"从页面源码中提取到剩余电量: {remaining_electricity} 度")
                     return remaining_electricity
-            
-            # 方法4：查找所有包含"度"的元素
-            try:
-                elements_with_degree = self.driver.find_elements(By.XPATH, "//*[contains(text(), '度')]")
-                for element in elements_with_degree:
-                    text = element.text
+        except Exception:
+            if verbose:
+                self.logger.warning("从页面源码提取电量时出错")
+
+        # 方法4：查找所有包含"度"的元素
+        try:
+            elements_with_degree = self.driver.find_elements(By.XPATH, "//*[contains(text(), '度')]")
+            for element in elements_with_degree:
+                text = element.text
+                if verbose:
                     self.logger.info("找到包含 '度' 的元素（已省略具体文本）")
-                    
-                    # 尝试提取数字
-                    pattern = r'(\d+(?:\.\d+)?)\s*度'
-                    match = re.search(pattern, text)
-                    if match:
-                        remaining_electricity = float(match.group(1))
-                        self.logger.info(f"从元素中提取剩余电量: {remaining_electricity} 度")
-                        return remaining_electricity
-                        
-            except Exception as e:
+                pattern = r'(\d+(?:\.\d+)?)\s*度'
+                match = re.search(pattern, text)
+                if match:
+                    remaining_electricity = float(match.group(1))
+                    self.logger.info(f"从元素中提取剩余电量: {remaining_electricity} 度")
+                    return remaining_electricity
+        except Exception as e:
+            if verbose:
                 self.logger.warning(f"查找包含'度'的元素时出错: {e}")
-            
+
+        if verbose:
             self.logger.warning("未能提取到剩余电量信息")
+        return None
+
+    def extract_remaining_electricity(self, timeout=25, poll_interval=1.0):
+        """轮询等待并提取剩余电量信息"""
+        try:
+            self.logger.info(f"开始提取剩余电量信息（最多等待 {timeout} 秒）...")
+            deadline = time.time() + max(0.0, float(timeout))
+            attempt = 0
+
+            while True:
+                attempt += 1
+                result = self._extract_remaining_electricity_once(verbose=False)
+                if result is not None:
+                    if attempt > 1:
+                        self.logger.info(f"第 {attempt} 次轮询成功提取到剩余电量")
+                    return result
+                if time.time() >= deadline:
+                    break
+                time.sleep(poll_interval)
+
+            # 超时后做最后一次详细日志尝试
+            result = self._extract_remaining_electricity_once(verbose=True)
+            if result is not None:
+                return result
+
+            # 输出精简的非敏感页面诊断信息便于排查
+            try:
+                diag = self.driver.execute_script("""
+                    return {
+                        url: location.href,
+                        readyState: document.readyState,
+                        title: document.title,
+                        spanFlCount: document.querySelectorAll('span.fl').length,
+                        bodyTextLen: document.body ? (document.body.innerText || '').length : -1
+                    };
+                """)
+                self.logger.warning(f"提取电量超时页面诊断: {json.dumps(diag, ensure_ascii=False)}")
+            except Exception as diag_err:
+                self.logger.warning(f"收集电费页诊断信息失败: {diag_err}")
             return None
-            
+
         except Exception as e:
             self.logger.error(f"提取剩余电量时出错: {e}")
             return None
@@ -2218,7 +2301,30 @@ class NJUElectricMonitor:
         
         finally:
             if self.driver:
-                self.driver.quit()
+                try:
+                    self.driver.quit()
+                except Exception:
+                    pass
+                self.driver = None
+
+def _resolve_max_attempts(config_file):
+    """从环境变量 MONITOR_MAX_RETRIES 或配置文件 run_retry_count 读取最大尝试次数（默认 3）。"""
+    env_val = os.environ.get("MONITOR_MAX_RETRIES")
+    if env_val is not None and str(env_val).strip() != "":
+        try:
+            return max(1, int(str(env_val).strip()))
+        except ValueError:
+            pass
+    try:
+        config_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", config_file))
+        if os.path.exists(config_path):
+            with open(config_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if isinstance(cfg, dict) and "run_retry_count" in cfg:
+                return max(1, int(cfg["run_retry_count"]))
+    except Exception:
+        pass
+    return 3
 
 def main():
     """主函数"""
@@ -2229,12 +2335,37 @@ def main():
     if len(sys.argv) > 1:
         config_file = sys.argv[1]
     
-    monitor = NJUElectricMonitor(config_file)
+    max_attempts = _resolve_max_attempts(config_file)
     try:
-        success = monitor.run()
-        if not success:
-            print("监控流程失败，未能成功获取电量数据")
-            sys.exit(1)
+        for attempt in range(1, max_attempts + 1):
+            print(f"第 {attempt}/{max_attempts} 次监控尝试")
+            monitor = None
+            success = False
+            try:
+                monitor = NJUElectricMonitor(config_file)
+                success = bool(monitor.run())
+            except KeyboardInterrupt:
+                raise
+            except Exception as e:
+                print(f"第 {attempt}/{max_attempts} 次尝试出错: {e}")
+                success = False
+            finally:
+                if monitor is not None and getattr(monitor, "driver", None):
+                    try:
+                        monitor.driver.quit()
+                    except Exception:
+                        pass
+                    monitor.driver = None
+
+            if success:
+                return
+
+            if attempt < max_attempts:
+                print(f"第 {attempt}/{max_attempts} 次尝试未成功，等待 10 秒后重试...")
+                time.sleep(10)
+
+        print(f"监控流程在 {max_attempts} 次尝试后仍失败，未能成功获取电量数据")
+        sys.exit(1)
     except KeyboardInterrupt:
         print("\n用户中断程序")
         sys.exit(1)
